@@ -1,0 +1,89 @@
+{
+  "config": {
+    "step": {
+      "key": {
+        "title": "Wyze 体重秤",
+        "description": "体重秤 {address}。填入从 Wyze App 导出的设备密钥（base64，16 字节）。",
+        "data": {
+          "device_key": "设备密钥",
+          "name": "名称"
+        }
+      },
+      "user": {
+        "title": "选择体重秤",
+        "data": {
+          "address": "体重秤"
+        }
+      }
+    },
+    "error": {
+      "invalid_key": "密钥必须是能解码成 16 字节的 base64。"
+    },
+    "abort": {
+      "no_devices_found": "附近的蓝牙适配器或代理都没有收到 Wyze 体重秤的广播。",
+      "already_configured": "这台体重秤已经添加过了。"
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Wyze 体重秤",
+        "menu_options": {
+          "settings": "常规设置",
+          "add_profile": "添加档案",
+          "remove_profile": "删除档案"
+        }
+      },
+      "settings": {
+        "data": {
+          "poll_minutes": "最短同步间隔（分钟）",
+          "tolerance_kg": "默认匹配范围（kg）"
+        }
+      },
+      "add_profile": {
+        "description": "每次称重会归到上次体重最接近、且在匹配范围内的档案；都不匹配就算访客。也可以固定绑定秤上的用户 ID（十六进制，逗号分隔）。",
+        "data": {
+          "name": "名字",
+          "reference_kg": "当前体重",
+          "tolerance_kg": "匹配范围（留空用默认值）",
+          "scale_user_ids": "秤上的用户 ID"
+        }
+      },
+      "remove_profile": {
+        "data": {
+          "profiles": "要删除的档案"
+        }
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "weight": {
+        "name": "{profile} 体重"
+      },
+      "body_fat": {
+        "name": "{profile} 体脂率"
+      },
+      "muscle": {
+        "name": "{profile} 肌肉量"
+      },
+      "impedance": {
+        "name": "{profile} 阻抗"
+      },
+      "last_weigh_in": {
+        "name": "{profile} 上次称重"
+      },
+      "battery": {
+        "name": "电量"
+      },
+      "last_sync": {
+        "name": "上次同步"
+      }
+    },
+    "button": {
+      "sync_now": {
+        "name": "立即同步"
+      }
+    }
+  }
+}

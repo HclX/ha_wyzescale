@@ -1,0 +1,23 @@
+{
+  "domain": "wyze_scale",
+  "name": "Wyze Scale (local Bluetooth)",
+  "bluetooth": [
+    {
+      "service_uuid": "636f6d2e-6a69-7561-6e2e-424653563231",
+      "connectable": true
+    }
+  ],
+  "codeowners": [
+    "@HclX"
+  ],
+  "config_flow": true,
+  "dependencies": [
+    "bluetooth_adapters"
+  ],
+  "documentation": "https://github.com/HclX/ha_wyzescale",
+  "integration_type": "device",
+  "iot_class": "local_polling",
+  "requirements": [],
+  "version": "0.1.0",
+  "issue_tracker": "https://github.com/HclX/ha_wyzescale/issues"
+}

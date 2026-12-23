@@ -1,0 +1,89 @@
+{
+  "config": {
+    "step": {
+      "key": {
+        "title": "Wyze Scale",
+        "description": "Scale {address}. Enter the device key exported from the Wyze app (base64, 16 bytes).",
+        "data": {
+          "device_key": "Device key",
+          "name": "Name"
+        }
+      },
+      "user": {
+        "title": "Pick a scale",
+        "data": {
+          "address": "Scale"
+        }
+      }
+    },
+    "error": {
+      "invalid_key": "The key must be base64 that decodes to 16 bytes."
+    },
+    "abort": {
+      "no_devices_found": "No Wyze scale is being advertised near any Bluetooth adapter or proxy.",
+      "already_configured": "This scale is already set up."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Wyze Scale",
+        "menu_options": {
+          "settings": "General settings",
+          "add_profile": "Add a profile",
+          "remove_profile": "Remove profiles"
+        }
+      },
+      "settings": {
+        "data": {
+          "poll_minutes": "Sync at most every (minutes)",
+          "tolerance_kg": "Default matching tolerance (kg)"
+        }
+      },
+      "add_profile": {
+        "description": "Weigh-ins are attributed to the profile whose last weight is closest (within its tolerance); anything else goes to Guest. Optionally pin scale user ids (hex, comma separated).",
+        "data": {
+          "name": "Name",
+          "reference_kg": "Current weight",
+          "tolerance_kg": "Tolerance (blank = default)",
+          "scale_user_ids": "Scale user ids"
+        }
+      },
+      "remove_profile": {
+        "data": {
+          "profiles": "Profiles to remove"
+        }
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "weight": {
+        "name": "{profile} weight"
+      },
+      "body_fat": {
+        "name": "{profile} body fat"
+      },
+      "muscle": {
+        "name": "{profile} muscle mass"
+      },
+      "impedance": {
+        "name": "{profile} impedance"
+      },
+      "last_weigh_in": {
+        "name": "{profile} last weigh-in"
+      },
+      "battery": {
+        "name": "Battery"
+      },
+      "last_sync": {
+        "name": "Last sync"
+      }
+    },
+    "button": {
+      "sync_now": {
+        "name": "Sync now"
+      }
+    }
+  }
+}
