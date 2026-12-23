@@ -6,7 +6,7 @@
         "description": "体重秤 {address}。填入从 Wyze App 导出的设备密钥（base64，16 字节）。",
         "data": {
           "device_key": "设备密钥",
-          "name": "名称"
+          "name": "名字"
         }
       },
       "user": {
@@ -30,49 +30,83 @@
         "title": "Wyze 体重秤",
         "menu_options": {
           "settings": "常规设置",
-          "add_profile": "添加档案",
-          "remove_profile": "删除档案"
+          "pick_member": "编辑成员"
         }
       },
       "settings": {
         "data": {
           "poll_minutes": "最短同步间隔（分钟）",
-          "tolerance_kg": "默认匹配范围（kg）"
+          "tolerance_kg": "匹配范围（kg）",
+          "min_count": "自动发现新成员需要的称重次数",
+          "min_span_days": "……并且至少跨越（天）",
+          "language": "实体名称语言"
+        },
+        "data_description": {
+          "tolerance_kg": "称重会归到上次体重在这个范围内、且最接近的那个人。"
         }
       },
-      "add_profile": {
-        "description": "每次称重会归到上次体重最接近、且在匹配范围内的档案；都不匹配就算访客。也可以固定绑定秤上的用户 ID（十六进制，逗号分隔）。",
+      "pick_member": {
         "data": {
+          "member": "成员"
+        }
+      },
+      "member": {
+        "title": "{label}",
+        "description": "共 {count} 次称重，体重 {range}，{first} 至 {last}（最近一次 {latest}）。",
+        "data": {
+          "action": "这是",
           "name": "名字",
-          "reference_kg": "当前体重",
-          "tolerance_kg": "匹配范围（留空用默认值）",
-          "scale_user_ids": "秤上的用户 ID"
+          "person": "对应的 HA 人员",
+          "height_cm": "身高",
+          "age": "年龄",
+          "sex": "性别"
         }
-      },
-      "remove_profile": {
-        "data": {
-          "profiles": "要删除的档案"
+      }
+    }
+  },
+  "issues": {
+    "new_members": {
+      "title": "{scale}：发现 {count} 位新成员",
+      "fix_flow": {
+        "step": {
+          "member": {
+            "title": "{label}",
+            "description": "共 {count} 次称重，体重 {range}，{first} 至 {last}（最近一次 {latest}）。\n\n还剩 {left} 位待确认。",
+            "data": {
+              "action": "这是",
+              "name": "名字",
+              "person": "对应的 HA 人员",
+              "height_cm": "身高",
+              "age": "年龄",
+              "sex": "性别"
+            }
+          }
+        },
+        "error": {
+          "name_required": "请填写名字（或者选择访客 / 合并）。"
+        },
+        "abort": {
+          "not_loaded": "体重秤集成没有加载。"
         }
+      }
+    }
+  },
+  "selector": {
+    "member_action": {
+      "options": {
+        "name": "家庭成员（填写名字）",
+        "guest": "不是家庭成员（算访客）"
+      }
+    },
+    "sex": {
+      "options": {
+        "female": "女",
+        "male": "男"
       }
     }
   },
   "entity": {
     "sensor": {
-      "weight": {
-        "name": "{profile} 体重"
-      },
-      "body_fat": {
-        "name": "{profile} 体脂率"
-      },
-      "muscle": {
-        "name": "{profile} 肌肉量"
-      },
-      "impedance": {
-        "name": "{profile} 阻抗"
-      },
-      "last_weigh_in": {
-        "name": "{profile} 上次称重"
-      },
       "battery": {
         "name": "电量"
       },

@@ -8,12 +8,20 @@ Bluetooth Low Energy – no cloud. Works through any Home Assistant Bluetooth ad
 - **Read-only sync** – authenticates with the scale's device key and reads device info, battery, every scale
   user's stored history and the anonymous (guest) records. It never deletes records or changes pairing / users,
   so the official Wyze app keeps working side by side.
-- **Home Assistant profiles** – the scale's own user matching is unreliable, so every weigh-in is attributed by
-  weight to profiles you define in Home Assistant: the profile whose last weight is closest (within its
-  tolerance, default ±3 kg) wins and then follows that weight; everything else is *Guest*. Scale user ids can
-  optionally be pinned to a profile.
-- **Entities** per profile: weight, body fat, muscle mass, impedance (disabled by default), last weigh-in.
-  Per scale: battery, last sync (with the last error as an attribute) and a *Sync now* button.
+- **Automatic household members** – the scale's own user matching is unreliable, so the integration keeps its
+  own copy of every weigh-in and groups them into weight *tracks* that follow each person's slow drift. A track
+  with enough weigh-ins (default 5) over enough days (default 3) becomes a member (*Member 1*, *Member 2*, …);
+  one-off weigh-ins stay *Guest*. Weigh-ins with an unset scale clock (≈2019-01-01) are ignored for discovery.
+- **Name them in the UI** – new members raise a repair issue (*Settings → Repairs*): for each one you see the
+  number of weigh-ins, weight range and dates, and either name it (optionally link a Home Assistant person and add
+  height / age / sex), merge it into another member, or mark it as guest. Members can be edited later from the
+  integration's options.
+- **Entities** per member and for guest: weight, body fat, muscle mass, impedance (disabled), last weigh-in, with
+  stable entity ids (`sensor.scale_member1_weight`, `sensor.scale_guest_weight`, …) and names that follow the
+  member's name (Chinese or English labels, option). Per scale: battery, last sync (with the last error) and
+  *Sync now*.
+- **History back-fill** – each member's past weigh-ins stored on the scale are imported into long-term statistics,
+  so weight graphs start with the scale's history instead of the day you installed the integration.
 - **Event** `wyze_scale_measurement` for each new weigh-in (not for records imported by the first sync).
 - **Gentle polling** – when the scale is heard advertising, at most one short connection per poll interval
   (default 60 min, configurable).
@@ -24,7 +32,7 @@ Bluetooth Low Energy – no cloud. Works through any Home Assistant Bluetooth ad
 2. The scale is discovered automatically; otherwise add **Wyze Scale (local Bluetooth)** manually.
 3. Enter the scale's **device key** (base64, 16 bytes). The Wyze app receives it from the cloud when the scale
    is paired and caches it locally; you have to extract it from your own phone/app data.
-4. In the integration's options, add a profile for each person (name + current weight).
+4. After the first successful sync, open *Settings → Repairs* and name the members that were found.
 
 ## Status / known issues
 - Body-fat and muscle-mass scaling has not been verified against the app yet (values may be 10× too small).

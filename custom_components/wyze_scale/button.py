@@ -6,7 +6,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import WyzeScaleConfigEntry
-from .sensor import _Base
+from .sensor import ScaleEntity
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: WyzeScaleConfigEntry,
@@ -14,7 +14,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: WyzeScaleConfigEntry,
     async_add_entities([SyncButton(entry.runtime_data)])
 
 
-class SyncButton(_Base, ButtonEntity):
+class SyncButton(ScaleEntity, ButtonEntity):
     _attr_translation_key = "sync_now"
 
     def __init__(self, coord) -> None:

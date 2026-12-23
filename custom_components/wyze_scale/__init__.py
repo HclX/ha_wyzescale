@@ -23,6 +23,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: WyzeScaleConfigEntry) ->
         bluetooth.BluetoothScanningMode.PASSIVE))
     entry.async_on_unload(entry.add_update_listener(_reload))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    coordinator.async_refresh_derived()   # entities exist now: back-fill statistics
     return True
 
 

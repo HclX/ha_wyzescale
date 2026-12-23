@@ -1,36 +1,42 @@
-"""Coordinator: notices the scale's advertisements, does a short read-only sync at most every poll interval,
-deduplicates weigh-ins and attributes them to Home Assistant profiles."""
+"""Coordinator: short read-only syncs when the scale is heard, a permanent local copy of every weigh-in,
+automatic member discovery, and the member table the user completes through a repair flow / options."""
 from __future__ import annotations
 
 import asyncio
 import base64
 import logging
 import time
-from datetime import timedelta
+from collections.abc import Callable
+from datetime import datetime, timezone
 
 from bleak_retry_connector import BleakClientWithServiceCache, establish_connection
 from homeassistant.components import bluetooth
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 
 from .client import ScaleAuthError, ScaleRecord, ScaleSession
-from .const import (CONF_DEVICE_KEY, CONF_POLL_MINUTES, CONF_PROFILES, CONF_TOLERANCE, DEFAULT_POLL_MINUTES,
-                    DEFAULT_TOLERANCE_KG, DOMAIN, EVENT_MEASUREMENT, GUEST_ID)
-from .profiles import Profile, attribute_and_track
+from .const import (CONF_DEVICE_KEY, CONF_LANGUAGE, CONF_MIN_COUNT, CONF_MIN_SPAN_DAYS, CONF_POLL_MINUTES,
+                    CONF_TOLERANCE, DEFAULT_MIN_COUNT, DEFAULT_MIN_SPAN_DAYS, DEFAULT_POLL_MINUTES,
+                    DEFAULT_TOLERANCE_KG, DOMAIN, EVENT_MEASUREMENT, GUEST_ID, ISSUE_NEW_MEMBERS, LABELS)
+from .profiles import Record, assign, build_tracks, latest_by_member, member_records
 
 _LOGGER = logging.getLogger(__name__)
-SEEN_LIMIT = 2000                       # remembered weigh-in keys (the scale stores far fewer)
+STORE_VERSION = 1
+MEMBER_FIELDS = ("name", "person", "height_cm", "age", "sex")
 
 
 def _measurement_dict(rec: ScaleRecord) -> dict:
     m = rec.measurement
-    return {"weight_kg": m.weight, "body_fat_pct": m.body_fit_percentage or None, "muscle_kg": m.muscle_mas or None,
-            "bone": m.bone_salt_content or None, "protein_pct": m.protein_rate or None,
+    return {"ts": m.timestamp, "weight_kg": m.weight, "body_fat_pct": m.body_fit_percentage or None,
+            "muscle_kg": m.muscle_mas or None, "bone": m.bone_salt_content or None,
+            "protein_pct": m.protein_rate or None,
             "impedance": m.impedance[0] if m.impedance and m.impedance[0] else None,
-            "timestamp": m.timestamp, "scale_user_id": rec.scale_user_id, "data_shape": m.data_shape}
+            "scale_user_id": rec.scale_user_id, "data_shape": m.data_shape}
 
 
 class WyzeScaleCoordinator(DataUpdateCoordinator[dict]):
@@ -39,34 +45,189 @@ class WyzeScaleCoordinator(DataUpdateCoordinator[dict]):
         self.entry = entry
         self.address: str = entry.unique_id
         self._key = base64.b64decode(entry.data[CONF_DEVICE_KEY])
-        self._store: Store = Store(hass, 1, f"{DOMAIN}.{entry.entry_id}")
+        self._store: Store = Store(hass, STORE_VERSION, f"{DOMAIN}.{entry.entry_id}.v2")  # v0.1 used another layout
         self._lock = asyncio.Lock()
         self._last_attempt = 0.0
-        self.state: dict = {"seen": [], "refs": {}, "latest": {}, "battery": None, "last_sync": None,
-                            "last_error": None, "fw": None}
-        opts = entry.options
-        self.poll_seconds = 60 * int(opts.get(CONF_POLL_MINUTES, DEFAULT_POLL_MINUTES))
-        tol = float(opts.get(CONF_TOLERANCE, DEFAULT_TOLERANCE_KG))
-        self.profiles = [Profile.from_dict({"tolerance_kg": tol, **p}) for p in opts.get(CONF_PROFILES, [])]
+        o = entry.options
+        self.poll_seconds = 60 * int(o.get(CONF_POLL_MINUTES, DEFAULT_POLL_MINUTES))
+        self.tolerance = float(o.get(CONF_TOLERANCE, DEFAULT_TOLERANCE_KG))
+        self.min_count = int(o.get(CONF_MIN_COUNT, DEFAULT_MIN_COUNT))
+        self.min_span_days = float(o.get(CONF_MIN_SPAN_DAYS, DEFAULT_MIN_SPAN_DAYS))
+        lang = o.get(CONF_LANGUAGE) or ("zh" if hass.config.language.startswith("zh") else "en")
+        self.labels = LABELS.get(lang, LABELS["en"])
+        # persisted state
+        self.records: dict[str, dict] = {}          # key -> measurement dict (never pruned; the scale forgets)
+        self.members: list[dict] = []               # {"id","slot","tracks",name,person,height_cm,age,sex,ignored}
+        self.device: dict = {"battery": None, "fw": None, "last_sync": None, "last_error": None}
+        # derived
+        self.owner: dict[str, str] = {}
+        self.latest: dict[str, dict] = {}
+        self.counts: dict[str, int] = {}
+        self.track_summary: dict[str, dict] = {}
+        self._member_listeners: list[Callable[[list[dict]], None]] = []
 
-    @property
-    def profile_ids(self) -> list[str]:
-        return [p.id for p in self.profiles] + [GUEST_ID]
-
-    def profile_name(self, pid: str) -> str:
-        return next((p.name for p in self.profiles if p.id == pid), "访客")
-
+    # ---------------------------------------------------------------- persistence / derived state
     async def async_load(self) -> None:
-        if saved := await self._store.async_load():
-            self.state.update(saved)
-        for p in self.profiles:                  # tracked reference weights survive restarts
-            if p.id in self.state["refs"]:
-                p.reference_kg = self.state["refs"][p.id]
-        self.async_set_updated_data(self.state)
+        saved = await self._store.async_load() or {}
+        self.records = saved.get("records", {})
+        if not saved:                               # upgrade from v0.1: it only kept "<ts>:<weight*100>" keys
+            old = await Store(self.hass, 1, f"{DOMAIN}.{self.entry.entry_id}").async_load() or {}
+            for k in old.get("seen", []):
+                ts, w = k.split(":")
+                self.records[k] = {"ts": int(ts), "weight_kg": int(w) / 100}
+        self.members = saved.get("members", [])
+        self.device.update(saved.get("device", {}))
+        self._recompute(fire_for=set())
+
+    def _save(self) -> None:
+        self._store.async_delay_save(lambda: {"records": self.records, "members": self.members, "device": self.device}, 1)
+
+    def _recompute(self, fire_for: set[str]) -> None:
+        recs = [Record(d["ts"], d["weight_kg"], d) for d in self.records.values()]
+        tracks = build_tracks(recs, self.tolerance)
+        self.track_summary = {t.id: t.summary() for t in tracks}
+        res = assign(tracks, self.members, self.min_count, self.min_span_days)
+        added = []
+        for tid in res.new_member_tracks:            # automatic discovery: new unnamed members
+            n = 1 + max((int(m["slot"][6:]) for m in self.members if m.get("slot", "").startswith("member")), default=0)
+            m = {"id": tid, "slot": f"member{n}", "tracks": [tid], "ignored": False}
+            self.members.append(m)
+            res.member_of_track[tid] = tid
+            added.append(m)
+        self.owner = res.member_of_track
+        self.latest = {mid: r.data for mid, r in latest_by_member(tracks, self.owner).items()}
+        per = member_records(tracks, self.owner)
+        self.counts = {mid: len(v) for mid, v in per.items()}
+        for key in fire_for:                          # events for brand-new weigh-ins
+            d = self.records[key]
+            tid = next((t.id for t in tracks if any(r.key == key for r in t.records)), None)
+            mid = self.owner.get(tid, GUEST_ID)
+            self.hass.bus.async_fire(EVENT_MEASUREMENT, {"entry_id": self.entry.entry_id, "member": mid,
+                                                         "name": self.member_label(mid), **d})
+        if added:
+            for cb in self._member_listeners:
+                cb(added)
+        self._update_issue()
+        self._import_statistics(per)
+        self._save()
+        self.async_set_updated_data({"latest": self.latest})
 
     @callback
-    def async_advertisement(self, service_info: bluetooth.BluetoothServiceInfoBleak,
-                            change: bluetooth.BluetoothChange) -> None:
+    def async_refresh_derived(self) -> None:
+        self._recompute(fire_for=set())
+
+    # ---------------------------------------------------------------- members
+    def active_members(self) -> list[dict]:
+        return [m for m in self.members if not m.get("ignored")]
+
+    def member(self, mid: str) -> dict | None:
+        return next((m for m in self.members if m["id"] == mid), None)
+
+    def member_label(self, mid: str) -> str:
+        if mid == GUEST_ID:
+            return self.labels["guest"]
+        m = self.member(mid) or {}
+        return m.get("name") or self.labels["member"].format(n=m.get("slot", "member?")[6:])
+
+    def member_overview(self, m: dict) -> dict:
+        """Numbers shown to the user when naming a member."""
+        ts = [self.track_summary[t] for t in m.get("tracks", []) if t in self.track_summary]
+        if not ts:
+            return {"count": 0, "range": "-", "first": "-", "last": "-", "latest": "-"}
+        last = max(ts, key=lambda s: s["last_ts"])
+        fmt = lambda x: dt_util.as_local(datetime.fromtimestamp(x, timezone.utc)).strftime("%Y-%m-%d")  # noqa: E731
+        return {"count": sum(s["count"] for s in ts),
+                "range": f"{min(s['min_kg'] for s in ts):.1f} - {max(s['max_kg'] for s in ts):.1f} kg",
+                "first": fmt(min(s["first_ts"] for s in ts)), "last": fmt(last["last_ts"]),
+                "latest": f"{last['latest_kg']:.1f} kg"}
+
+    def unnamed_members(self) -> list[dict]:
+        return [m for m in self.active_members() if not m.get("name")]
+
+    @callback
+    def add_member_listener(self, cb: Callable[[list[dict]], None]) -> Callable[[], None]:
+        self._member_listeners.append(cb)
+        return lambda: self._member_listeners.remove(cb)
+
+    @callback
+    def update_member(self, mid: str, **fields) -> None:
+        m = self.member(mid)
+        if m is None:
+            return
+        for k in MEMBER_FIELDS:
+            if k in fields:
+                m[k] = fields[k] or None
+        self._recompute(fire_for=set())
+
+    @callback
+    def merge_members(self, src: str, dst: str) -> None:
+        """src's weigh-ins belong to dst from now on; src disappears (its entities become unavailable)."""
+        s, d = self.member(src), self.member(dst)
+        if not s or not d or s is d:
+            return
+        d["tracks"] = sorted(set(d.get("tracks", [d["id"]])) | set(s.get("tracks", [s["id"]])))
+        s["ignored"] = True
+        s["tracks"] = []
+        s["merged_into"] = dst
+        self._recompute(fire_for=set())
+
+    @callback
+    def ignore_member(self, mid: str) -> None:
+        """Not a household member: its weigh-ins go back to guest and it is never proposed again."""
+        m = self.member(mid)
+        if m:
+            m["ignored"] = True
+            self._recompute(fire_for=set())
+
+    def _update_issue(self) -> None:
+        issue_id = f"{ISSUE_NEW_MEMBERS}_{self.entry.entry_id}"
+        unnamed = self.unnamed_members()
+        if unnamed:
+            ir.async_create_issue(self.hass, DOMAIN, issue_id, is_fixable=True, is_persistent=False,
+                                  severity=ir.IssueSeverity.WARNING, translation_key=ISSUE_NEW_MEMBERS,
+                                  translation_placeholders={"count": str(len(unnamed)), "scale": self.entry.title},
+                                  data={"entry_id": self.entry.entry_id})
+        else:
+            ir.async_delete_issue(self.hass, DOMAIN, issue_id)
+
+    # ---------------------------------------------------------------- long-term statistics
+    def _import_statistics(self, per: dict[str, list[Record]]) -> None:
+        """Back-fill hourly statistics for each member's weight sensor from the scale's stored history."""
+        if "recorder" not in self.hass.config.components:
+            return
+        try:
+            from homeassistant.components.recorder.models import StatisticData, StatisticMetaData  # noqa: PLC0415
+            from homeassistant.components.recorder.statistics import async_import_statistics  # noqa: PLC0415
+        except ImportError:
+            return
+        reg = er.async_get(self.hass)
+        for mid, recs in per.items():
+            if mid == GUEST_ID or not recs:
+                continue
+            entity_id = reg.async_get_entity_id("sensor", DOMAIN, f"{self.address}_{mid}_weight")
+            if not entity_id:
+                continue
+            hours: dict[int, list[float]] = {}
+            for r in recs:
+                hours.setdefault(r.ts - r.ts % 3600, []).append(r.weight_kg)
+            now_hour = int(time.time()) // 3600 * 3600
+            stats = [StatisticData(start=datetime.fromtimestamp(h, timezone.utc), mean=sum(v) / len(v),
+                                   min=min(v), max=max(v)) for h, v in sorted(hours.items()) if h < now_hour]
+            if not stats:
+                continue
+            meta: dict = {"has_sum": False, "name": None, "source": "recorder", "statistic_id": entity_id,
+                          "unit_of_measurement": "kg", "unit_class": "mass", "has_mean": True}
+            try:
+                from homeassistant.components.recorder.models import StatisticMeanType  # noqa: PLC0415
+                meta["mean_type"] = StatisticMeanType.ARITHMETIC
+                meta.pop("has_mean")
+            except ImportError:
+                meta.pop("unit_class")
+            async_import_statistics(self.hass, StatisticMetaData(**meta), stats)
+
+    # ---------------------------------------------------------------- BLE sync
+    @callback
+    def async_advertisement(self, service_info, change) -> None:
         if time.monotonic() - self._last_attempt >= self.poll_seconds and not self._lock.locked():
             self.entry.async_create_background_task(self.hass, self.async_sync(), f"{DOMAIN} sync")
 
@@ -97,37 +258,23 @@ class WyzeScaleCoordinator(DataUpdateCoordinator[dict]):
                         await client.disconnect()
                     except Exception:  # noqa: BLE001
                         pass
-            self._process(result)
+            first = not self.records
+            new = set()
+            for rec in result.records:
+                d = _measurement_dict(rec)
+                key = f"{d['ts']}:{round(d['weight_kg'] * 100)}"
+                if key not in self.records:
+                    self.records[key] = d
+                    new.add(key)
+                elif "data_shape" not in self.records[key]:   # weight-only record imported from v0.1
+                    self.records[key] = d
+            self.device.update(battery=result.battery, fw=result.device.fw_ver if result.device else None,
+                               last_sync=dt_util.utcnow().isoformat(), last_error=None)
+            _LOGGER.debug("%s: sync ok, %d records on scale, %d new", self.address, len(result.records), len(new))
+            self._recompute(fire_for=set() if first else new)
 
     def _set_error(self, msg: str) -> None:
         _LOGGER.info("%s: %s", self.address, msg)
-        self.state["last_error"] = msg
-        self.async_set_updated_data(self.state)
-
-    def _process(self, result) -> None:
-        first_sync = not self.state["seen"]
-        seen = set(self.state["seen"])
-        new = sorted((r for r in result.records if r.key not in seen), key=lambda r: r.measurement.timestamp)
-        for rec in new:
-            pid = attribute_and_track(rec.measurement.weight, rec.scale_user_id, self.profiles)
-            data = _measurement_dict(rec)
-            prev = self.state["latest"].get(pid)
-            if not prev or data["timestamp"] >= prev["timestamp"]:
-                self.state["latest"][pid] = data
-            if not first_sync:                   # the first sync only imports what is already on the scale
-                self.hass.bus.async_fire(EVENT_MEASUREMENT, {"entry_id": self.entry.entry_id, "profile": pid,
-                                                             "name": self.profile_name(pid), **data})
-            seen.add(rec.key)
-        self.state["seen"] = sorted(seen, key=lambda k: int(k.split(":")[0]))[-SEEN_LIMIT:]
-        self.state["refs"] = {p.id: p.reference_kg for p in self.profiles}
-        self.state["battery"] = result.battery
-        self.state["fw"] = result.device.fw_ver if result.device else None
-        self.state["last_sync"] = dt_util.utcnow().isoformat()
-        self.state["last_error"] = None
-        _LOGGER.debug("%s: sync ok, %d records, %d new", self.address, len(result.records), len(new))
-        self.hass.async_create_task(self._store.async_save(self.state))
-        self.async_set_updated_data(self.state)
-
-    @property
-    def poll_interval(self) -> timedelta:
-        return timedelta(seconds=self.poll_seconds)
+        self.device["last_error"] = msg
+        self._save()
+        self.async_set_updated_data({"latest": self.latest})

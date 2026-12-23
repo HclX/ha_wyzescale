@@ -1,53 +1,110 @@
-"""Home Assistant side profiles: attribute every weigh-in to a person by weight, independent of the scale's
-own user table (which is unreliable). Pure Python so it can be unit tested without Home Assistant."""
+"""Member discovery: group every weigh-in into weight *tracks*, promote stable tracks to household members.
+
+Pure Python (no Home Assistant imports) so it can be unit tested.
+
+A track follows one person's weight over time: each weigh-in joins the track whose latest weight is closest
+(within the tolerance and not idle for too long) and the track then follows that weight, so slow drift over
+months or years stays on one track. A track that collected enough weigh-ins over enough days becomes a member;
+one-off weigh-ins (visitors, a bag, a pet) stay guest.
+
+A track id is derived from its first weigh-in, so identities are stable while records are only appended.
+"""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 
 GUEST_ID = "guest"
+DAY = 86400
+# The scale falls back to ~2019-01-01 when its clock is lost (battery change). Such records carry no usable time:
+# they are kept but ignored for tracking, so they neither split a person into a second member nor look "latest".
+MIN_VALID_TS = 1577836800   # 2020-01-01
 
 
 @dataclass
-class Profile:
+class Record:
+    ts: int                  # epoch seconds from the scale
+    weight_kg: float
+    data: dict = field(default_factory=dict)   # full measurement as stored by the coordinator
+
+    @property
+    def key(self) -> str:
+        return f"{self.ts}:{round(self.weight_kg * 100)}"
+
+
+@dataclass
+class Track:
     id: str
-    name: str
-    reference_kg: float                 # last known weight; follows the person as new weigh-ins are attributed
-    tolerance_kg: float = 3.0
-    scale_user_ids: list[str] = field(default_factory=list)   # optional: scale user ids (hex) always mapped here
+    ref_kg: float
+    first_ts: int
+    last_ts: int
+    count: int = 0
+    records: list[Record] = field(default_factory=list)
 
-    @classmethod
-    def from_dict(cls, d: dict) -> "Profile":
-        return cls(id=d["id"], name=d["name"], reference_kg=float(d["reference_kg"]),
-                   tolerance_kg=float(d.get("tolerance_kg", 3.0)), scale_user_ids=list(d.get("scale_user_ids", [])))
-
-    def to_dict(self) -> dict:
-        return {"id": self.id, "name": self.name, "reference_kg": self.reference_kg,
-                "tolerance_kg": self.tolerance_kg, "scale_user_ids": self.scale_user_ids}
+    def summary(self) -> dict:
+        ws = sorted(r.weight_kg for r in self.records)
+        return {"id": self.id, "count": self.count, "first_ts": self.first_ts, "last_ts": self.last_ts,
+                "latest_kg": self.ref_kg, "min_kg": ws[0], "max_kg": ws[-1]}
 
 
-def attribute(weight_kg: float, scale_user_id: str | None, profiles: list[Profile]) -> str:
-    """Return the profile id for a weigh-in, or GUEST_ID.
+def build_tracks(records: list[Record], tolerance_kg: float = 3.0, max_idle_days: int = 365) -> list[Track]:
+    tracks: list[Track] = []
+    for rec in sorted(records, key=lambda r: (r.ts, r.weight_kg)):
+        if rec.weight_kg < 2 or rec.ts < MIN_VALID_TS:   # empty-scale readings / clock not set
+            continue
+        best, best_d = None, None
+        for t in tracks:
+            if rec.ts - t.last_ts > max_idle_days * DAY:
+                continue
+            d = abs(rec.weight_kg - t.ref_kg)
+            if d <= tolerance_kg and (best_d is None or d < best_d):
+                best, best_d = t, d
+        if best is None:
+            best = Track(id=f"t{rec.ts}", ref_kg=rec.weight_kg, first_ts=rec.ts, last_ts=rec.ts)
+            tracks.append(best)
+        best.ref_kg = rec.weight_kg
+        best.last_ts = max(best.last_ts, rec.ts)
+        best.count += 1
+        best.records.append(rec)
+    return tracks
 
-    1. A scale user id explicitly mapped to a profile wins.
-    2. Otherwise the profile whose reference weight is closest, if within its tolerance.
-    3. Otherwise guest.
-    """
-    if scale_user_id:
-        for p in profiles:
-            if scale_user_id in p.scale_user_ids:
-                return p.id
-    best, best_d = None, None
-    for p in profiles:
-        d = abs(weight_kg - p.reference_kg)
-        if d <= p.tolerance_kg and (best_d is None or d < best_d):
-            best, best_d = p, d
-    return best.id if best else GUEST_ID
+
+def is_stable(t: Track, min_count: int = 5, min_span_days: float = 3) -> bool:
+    return t.count >= min_count and (t.last_ts - t.first_ts) >= min_span_days * DAY
 
 
-def attribute_and_track(weight_kg: float, scale_user_id: str | None, profiles: list[Profile]) -> str:
-    """Attribute a weigh-in and move the chosen profile's reference weight to it (tracks slow drift)."""
-    pid = attribute(weight_kg, scale_user_id, profiles)
-    for p in profiles:
-        if p.id == pid:
-            p.reference_kg = weight_kg
-    return pid
+@dataclass
+class Assignment:
+    member_of_track: dict[str, str]          # track id -> member id (unlisted tracks are guest)
+    new_member_tracks: list[str]             # stable tracks not yet known as a member
+
+
+def assign(tracks: list[Track], members: list[dict], min_count: int = 5, min_span_days: float = 3) -> Assignment:
+    """members: [{"id", "tracks": [...], "ignored": bool}] - the persisted member table."""
+    owner: dict[str, str] = {}
+    for m in members:
+        if m.get("ignored"):
+            continue
+        for tid in m.get("tracks", [m["id"]]):
+            owner[tid] = m["id"]
+    known = {tid for m in members for tid in m.get("tracks", [m["id"]])}
+    new = [t.id for t in tracks if t.id not in known and is_stable(t, min_count, min_span_days)]
+    return Assignment(owner, new)
+
+
+def latest_by_member(tracks: list[Track], owner: dict[str, str]) -> dict[str, Record]:
+    out: dict[str, Record] = {}
+    for t in tracks:
+        mid = owner.get(t.id, GUEST_ID)
+        for r in t.records:
+            if mid not in out or r.ts >= out[mid].ts:
+                out[mid] = r
+    return out
+
+
+def member_records(tracks: list[Track], owner: dict[str, str]) -> dict[str, list[Record]]:
+    out: dict[str, list[Record]] = {}
+    for t in tracks:
+        out.setdefault(owner.get(t.id, GUEST_ID), []).extend(t.records)
+    for v in out.values():
+        v.sort(key=lambda r: r.ts)
+    return out

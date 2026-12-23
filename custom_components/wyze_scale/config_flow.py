@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import base64
 import binascii
-import uuid
 from typing import Any
 
 import voluptuous as vol
@@ -12,8 +11,10 @@ from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResu
 from homeassistant.core import callback
 from homeassistant.helpers import selector
 
-from .const import (ADV_SERVICE_UUID, CONF_DEVICE_KEY, CONF_POLL_MINUTES, CONF_PROFILES, CONF_TOLERANCE,
-                    DEFAULT_POLL_MINUTES, DEFAULT_TOLERANCE_KG, DOMAIN)
+from .const import (ADV_SERVICE_UUID, CONF_DEVICE_KEY, CONF_LANGUAGE, CONF_MIN_COUNT, CONF_MIN_SPAN_DAYS,
+                    CONF_POLL_MINUTES, CONF_TOLERANCE, DEFAULT_MIN_COUNT, DEFAULT_MIN_SPAN_DAYS, DEFAULT_POLL_MINUTES,
+                    DEFAULT_TOLERANCE_KG, DOMAIN)
+from .repairs import apply_member_input, member_schema
 
 
 def _valid_key(key: str) -> bool:
@@ -56,7 +57,7 @@ class WyzeScaleConfigFlow(ConfigFlow, domain=DOMAIN):
                 return self.async_create_entry(title=user_input.get("name") or "Wyze 体重秤",
                                                data={CONF_DEVICE_KEY: user_input[CONF_DEVICE_KEY].strip()},
                                                options={CONF_POLL_MINUTES: DEFAULT_POLL_MINUTES,
-                                                        CONF_TOLERANCE: DEFAULT_TOLERANCE_KG, CONF_PROFILES: []})
+                                                        CONF_TOLERANCE: DEFAULT_TOLERANCE_KG})
             errors[CONF_DEVICE_KEY] = "invalid_key"
         return self.async_show_form(
             step_id="key", errors=errors, description_placeholders={"address": self._address or ""},
@@ -69,52 +70,52 @@ class WyzeScaleConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class WyzeScaleOptionsFlow(OptionsFlow):
-    """Menu: general settings, add a profile, remove a profile."""
+    """Menu: general settings, edit a member (name / person / body data, or merge / send back to guest)."""
+
+    def __init__(self) -> None:
+        self._mid: str | None = None
 
     def _opts(self) -> dict:
-        return {CONF_POLL_MINUTES: DEFAULT_POLL_MINUTES, CONF_TOLERANCE: DEFAULT_TOLERANCE_KG, CONF_PROFILES: [],
-                **self.config_entry.options}
+        return {CONF_POLL_MINUTES: DEFAULT_POLL_MINUTES, CONF_TOLERANCE: DEFAULT_TOLERANCE_KG,
+                CONF_MIN_COUNT: DEFAULT_MIN_COUNT, CONF_MIN_SPAN_DAYS: DEFAULT_MIN_SPAN_DAYS, **self.config_entry.options}
+
+    def _coord(self):
+        return getattr(self.config_entry, "runtime_data", None)
 
     async def async_step_init(self, user_input=None) -> ConfigFlowResult:
-        menu = ["settings", "add_profile"]
-        if self._opts()[CONF_PROFILES]:
-            menu.append("remove_profile")
+        menu = ["settings"]
+        if self._coord() and self._coord().active_members():
+            menu.append("pick_member")
         return self.async_show_menu(step_id="init", menu_options=menu)
 
     async def async_step_settings(self, user_input=None) -> ConfigFlowResult:
-        opts = self._opts()
+        o = self._opts()
         if user_input is not None:
-            return self.async_create_entry(data={**opts, **user_input})
+            return self.async_create_entry(data={**o, **user_input})
+        lang = o.get(CONF_LANGUAGE) or ("zh" if self.hass.config.language.startswith("zh") else "en")
         return self.async_show_form(step_id="settings", data_schema=vol.Schema({
-            vol.Required(CONF_POLL_MINUTES, default=opts[CONF_POLL_MINUTES]): vol.All(int, vol.Range(min=5, max=1440)),
-            vol.Required(CONF_TOLERANCE, default=opts[CONF_TOLERANCE]): vol.All(vol.Coerce(float), vol.Range(min=0.5, max=20)),
+            vol.Required(CONF_POLL_MINUTES, default=o[CONF_POLL_MINUTES]): vol.All(int, vol.Range(min=5, max=1440)),
+            vol.Required(CONF_TOLERANCE, default=o[CONF_TOLERANCE]): vol.All(vol.Coerce(float), vol.Range(min=0.5, max=20)),
+            vol.Required(CONF_MIN_COUNT, default=o[CONF_MIN_COUNT]): vol.All(int, vol.Range(min=2, max=100)),
+            vol.Required(CONF_MIN_SPAN_DAYS, default=o[CONF_MIN_SPAN_DAYS]): vol.All(vol.Coerce(float), vol.Range(min=0, max=60)),
+            vol.Required(CONF_LANGUAGE, default=lang): vol.In({"zh": "中文", "en": "English"}),
         }))
 
-    async def async_step_add_profile(self, user_input=None) -> ConfigFlowResult:
-        opts = self._opts()
+    async def async_step_pick_member(self, user_input=None) -> ConfigFlowResult:
+        coord = self._coord()
         if user_input is not None:
-            ids = [x.strip() for x in user_input.get("scale_user_ids", "").split(",") if x.strip()]
-            prof = {"id": uuid.uuid4().hex[:8], "name": user_input["name"],
-                    "reference_kg": float(user_input["reference_kg"]), "scale_user_ids": ids}
-            if user_input.get("tolerance_kg"):
-                prof["tolerance_kg"] = float(user_input["tolerance_kg"])
-            return self.async_create_entry(data={**opts, CONF_PROFILES: [*opts[CONF_PROFILES], prof]})
-        return self.async_show_form(step_id="add_profile", data_schema=vol.Schema({
-            vol.Required("name"): str,
-            vol.Required("reference_kg"): selector.NumberSelector(selector.NumberSelectorConfig(
-                min=2, max=250, step=0.1, unit_of_measurement="kg", mode=selector.NumberSelectorMode.BOX)),
-            vol.Optional("tolerance_kg"): selector.NumberSelector(selector.NumberSelectorConfig(
-                min=0.5, max=20, step=0.5, unit_of_measurement="kg", mode=selector.NumberSelectorMode.BOX)),
-            vol.Optional("scale_user_ids", default=""): str,
-        }))
+            self._mid = user_input["member"]
+            return await self.async_step_member()
+        opts = {m["id"]: f"{coord.member_label(m['id'])} ({coord.member_overview(m)['latest']})" for m in coord.active_members()}
+        return self.async_show_form(step_id="pick_member", data_schema=vol.Schema({vol.Required("member"): vol.In(opts)}))
 
-    async def async_step_remove_profile(self, user_input=None) -> ConfigFlowResult:
-        opts = self._opts()
-        if user_input is not None:
-            keep = [p for p in opts[CONF_PROFILES] if p["id"] not in user_input["profiles"]]
-            return self.async_create_entry(data={**opts, CONF_PROFILES: keep})
-        choices = {p["id"]: f"{p['name']} ({p['reference_kg']} kg)" for p in opts[CONF_PROFILES]}
-        return self.async_show_form(step_id="remove_profile", data_schema=vol.Schema({
-            vol.Required("profiles"): selector.SelectSelector(selector.SelectSelectorConfig(
-                options=[{"value": k, "label": v} for k, v in choices.items()], multiple=True)),
-        }))
+    async def async_step_member(self, user_input=None) -> ConfigFlowResult:
+        coord = self._coord()
+        m = coord.member(self._mid)
+        if user_input is not None and "action" in user_input:
+            apply_member_input(coord, self._mid, user_input)
+            return self.async_create_entry(data=self._opts())
+        ov = coord.member_overview(m)
+        return self.async_show_form(step_id="member", data_schema=member_schema(coord, m, with_action=True),
+                                    description_placeholders={"label": coord.member_label(m["id"]),
+                                                              **{k: str(v) for k, v in ov.items()}})

@@ -30,49 +30,83 @@
         "title": "Wyze Scale",
         "menu_options": {
           "settings": "General settings",
-          "add_profile": "Add a profile",
-          "remove_profile": "Remove profiles"
+          "pick_member": "Edit a member"
         }
       },
       "settings": {
         "data": {
           "poll_minutes": "Sync at most every (minutes)",
-          "tolerance_kg": "Default matching tolerance (kg)"
+          "tolerance_kg": "Matching tolerance (kg)",
+          "min_count": "Weigh-ins before a new member is proposed",
+          "min_span_days": "...spread over at least (days)",
+          "language": "Entity name language"
+        },
+        "data_description": {
+          "tolerance_kg": "A weigh-in joins the person whose last weight is within this distance."
         }
       },
-      "add_profile": {
-        "description": "Weigh-ins are attributed to the profile whose last weight is closest (within its tolerance); anything else goes to Guest. Optionally pin scale user ids (hex, comma separated).",
+      "pick_member": {
         "data": {
+          "member": "Member"
+        }
+      },
+      "member": {
+        "title": "{label}",
+        "description": "{count} weigh-ins, {range}, from {first} to {last} (latest {latest}).",
+        "data": {
+          "action": "This is",
           "name": "Name",
-          "reference_kg": "Current weight",
-          "tolerance_kg": "Tolerance (blank = default)",
-          "scale_user_ids": "Scale user ids"
+          "person": "Home Assistant person",
+          "height_cm": "Height",
+          "age": "Age",
+          "sex": "Sex"
         }
-      },
-      "remove_profile": {
-        "data": {
-          "profiles": "Profiles to remove"
+      }
+    }
+  },
+  "issues": {
+    "new_members": {
+      "title": "{scale}: {count} new household member(s) found",
+      "fix_flow": {
+        "step": {
+          "member": {
+            "title": "{label}",
+            "description": "{count} weigh-ins, {range}, from {first} to {last} (latest {latest}).\n\nMembers left to review: {left}.",
+            "data": {
+              "action": "This is",
+              "name": "Name",
+              "person": "Home Assistant person",
+              "height_cm": "Height",
+              "age": "Age",
+              "sex": "Sex"
+            }
+          }
+        },
+        "error": {
+          "name_required": "Enter a name (or choose guest / merge)."
+        },
+        "abort": {
+          "not_loaded": "The scale integration is not loaded."
         }
+      }
+    }
+  },
+  "selector": {
+    "member_action": {
+      "options": {
+        "name": "a household member (enter a name)",
+        "guest": "not a household member (guest)"
+      }
+    },
+    "sex": {
+      "options": {
+        "female": "Female",
+        "male": "Male"
       }
     }
   },
   "entity": {
     "sensor": {
-      "weight": {
-        "name": "{profile} weight"
-      },
-      "body_fat": {
-        "name": "{profile} body fat"
-      },
-      "muscle": {
-        "name": "{profile} muscle mass"
-      },
-      "impedance": {
-        "name": "{profile} impedance"
-      },
-      "last_weigh_in": {
-        "name": "{profile} last weigh-in"
-      },
       "battery": {
         "name": "Battery"
       },
