@@ -23,8 +23,15 @@ Bluetooth Low Energy – no cloud. Works through any Home Assistant Bluetooth ad
 - **History back-fill** – each member's past weigh-ins stored on the scale are imported into long-term statistics,
   so weight graphs start with the scale's history instead of the day you installed the integration.
 - **Event** `wyze_scale_measurement` for each new weigh-in (not for records imported by the first sync).
-- **Gentle polling** – when the scale is heard advertising, at most one short connection per poll interval
-  (default 60 min, configurable).
+- **Daily sync, gentle on the battery** – one short read-only connection per day at the time(s) you choose
+  (default 03:00). A missed sync is retried every 15 minutes (and whenever the scale is heard) for 6 hours.
+  *Sync now* is always available. Note: the Wyze app deletes a user's records from the scale when it uploads them,
+  so sync before you open the app (or import the cloud history, below).
+- **Fix attributions** – options → *Assign weigh-ins to a member*: give every stored weigh-in in a date range and
+  weight range to a member or back to guest (e.g. a heavier week that was not recognised).
+- **Import history** – service `wyze_scale.import_records` (member, file in the config folder: our JSON/JSONL/CSV
+  or wyze-sdk records, kg/lb auto-detected). `tools/wyze_cloud_export.py` exports your and your family members'
+  history from the Wyze cloud with [wyze-sdk](https://github.com/shauntarves/wyze-sdk); run it on your own computer.
 
 ## Installation
 1. Copy `custom_components/wyze_scale` into your Home Assistant `config/custom_components/` (or add this

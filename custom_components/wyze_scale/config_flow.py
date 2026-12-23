@@ -11,9 +11,12 @@ from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResu
 from homeassistant.core import callback
 from homeassistant.helpers import selector
 
+from homeassistant.util import dt as dt_util
+
 from .const import (ADV_SERVICE_UUID, CONF_DEVICE_KEY, CONF_LANGUAGE, CONF_MIN_COUNT, CONF_MIN_SPAN_DAYS,
-                    CONF_POLL_MINUTES, CONF_TOLERANCE, DEFAULT_MIN_COUNT, DEFAULT_MIN_SPAN_DAYS, DEFAULT_POLL_MINUTES,
-                    DEFAULT_TOLERANCE_KG, DOMAIN)
+                    CONF_SYNC_TIMES, CONF_TOLERANCE, DEFAULT_MIN_COUNT, DEFAULT_MIN_SPAN_DAYS, DEFAULT_SYNC_TIMES,
+                    DEFAULT_TOLERANCE_KG, DOMAIN, GUEST_ID)
+from .util import parse_times
 from .repairs import apply_member_input, member_schema
 
 
@@ -56,7 +59,7 @@ class WyzeScaleConfigFlow(ConfigFlow, domain=DOMAIN):
             if _valid_key(user_input[CONF_DEVICE_KEY]):
                 return self.async_create_entry(title=user_input.get("name") or "Wyze 体重秤",
                                                data={CONF_DEVICE_KEY: user_input[CONF_DEVICE_KEY].strip()},
-                                               options={CONF_POLL_MINUTES: DEFAULT_POLL_MINUTES,
+                                               options={CONF_SYNC_TIMES: DEFAULT_SYNC_TIMES,
                                                         CONF_TOLERANCE: DEFAULT_TOLERANCE_KG})
             errors[CONF_DEVICE_KEY] = "invalid_key"
         return self.async_show_form(
@@ -76,7 +79,7 @@ class WyzeScaleOptionsFlow(OptionsFlow):
         self._mid: str | None = None
 
     def _opts(self) -> dict:
-        return {CONF_POLL_MINUTES: DEFAULT_POLL_MINUTES, CONF_TOLERANCE: DEFAULT_TOLERANCE_KG,
+        return {CONF_SYNC_TIMES: DEFAULT_SYNC_TIMES, CONF_TOLERANCE: DEFAULT_TOLERANCE_KG,
                 CONF_MIN_COUNT: DEFAULT_MIN_COUNT, CONF_MIN_SPAN_DAYS: DEFAULT_MIN_SPAN_DAYS, **self.config_entry.options}
 
     def _coord(self):
@@ -85,16 +88,25 @@ class WyzeScaleOptionsFlow(OptionsFlow):
     async def async_step_init(self, user_input=None) -> ConfigFlowResult:
         menu = ["settings"]
         if self._coord() and self._coord().active_members():
-            menu.append("pick_member")
+            menu += ["pick_member", "assign_records"]
+        if self._coord() and self._coord().rules:
+            menu.append("clear_rules")
         return self.async_show_menu(step_id="init", menu_options=menu)
 
     async def async_step_settings(self, user_input=None) -> ConfigFlowResult:
         o = self._opts()
+        errors = {}
         if user_input is not None:
-            return self.async_create_entry(data={**o, **user_input})
+            try:
+                times = parse_times(user_input[CONF_SYNC_TIMES])
+                user_input[CONF_SYNC_TIMES] = ", ".join(f"{h:02d}:{m:02d}" for h, m in times)
+                o.pop("poll_minutes", None)
+                return self.async_create_entry(data={**o, **user_input})
+            except (ValueError, IndexError):
+                errors[CONF_SYNC_TIMES] = "bad_times"
         lang = o.get(CONF_LANGUAGE) or ("zh" if self.hass.config.language.startswith("zh") else "en")
-        return self.async_show_form(step_id="settings", data_schema=vol.Schema({
-            vol.Required(CONF_POLL_MINUTES, default=o[CONF_POLL_MINUTES]): vol.All(int, vol.Range(min=5, max=1440)),
+        return self.async_show_form(step_id="settings", errors=errors, data_schema=vol.Schema({
+            vol.Required(CONF_SYNC_TIMES, default=o[CONF_SYNC_TIMES]): str,
             vol.Required(CONF_TOLERANCE, default=o[CONF_TOLERANCE]): vol.All(vol.Coerce(float), vol.Range(min=0.5, max=20)),
             vol.Required(CONF_MIN_COUNT, default=o[CONF_MIN_COUNT]): vol.All(int, vol.Range(min=2, max=100)),
             vol.Required(CONF_MIN_SPAN_DAYS, default=o[CONF_MIN_SPAN_DAYS]): vol.All(vol.Coerce(float), vol.Range(min=0, max=60)),
@@ -119,3 +131,29 @@ class WyzeScaleOptionsFlow(OptionsFlow):
         return self.async_show_form(step_id="member", data_schema=member_schema(coord, m, with_action=True),
                                     description_placeholders={"label": coord.member_label(m["id"]),
                                                               **{k: str(v) for k, v in ov.items()}})
+
+    async def async_step_assign_records(self, user_input=None) -> ConfigFlowResult:
+        """Give the stored weigh-ins in a date / weight window to a member (or back to guest)."""
+        coord = self._coord()
+        if user_input is not None:
+            start = dt_util.start_of_local_day(dt_util.parse_date(user_input["start_date"]))
+            end = dt_util.start_of_local_day(dt_util.parse_date(user_input["end_date"])).timestamp() + 86399
+            n = coord.add_rule(user_input["member"], int(start.timestamp()), int(end),
+                               float(user_input["min_kg"]), float(user_input["max_kg"]))
+            return self.async_create_entry(data=self._opts())
+        members = {GUEST_ID: coord.member_label(GUEST_ID), **{m["id"]: coord.member_label(m["id"]) for m in coord.active_members()}}
+        kg = selector.NumberSelectorConfig(min=0, max=250, step=0.1, unit_of_measurement="kg", mode=selector.NumberSelectorMode.BOX)
+        return self.async_show_form(step_id="assign_records", data_schema=vol.Schema({
+            vol.Required("member"): vol.In(members),
+            vol.Required("start_date"): selector.DateSelector(),
+            vol.Required("end_date"): selector.DateSelector(),
+            vol.Required("min_kg"): selector.NumberSelector(kg),
+            vol.Required("max_kg"): selector.NumberSelector(kg),
+        }))
+
+    async def async_step_clear_rules(self, user_input=None) -> ConfigFlowResult:
+        if user_input is not None:
+            self._coord().clear_rules()
+            return self.async_create_entry(data=self._opts())
+        return self.async_show_form(step_id="clear_rules", data_schema=vol.Schema({}),
+                                    description_placeholders={"n": str(len(self._coord().rules))})

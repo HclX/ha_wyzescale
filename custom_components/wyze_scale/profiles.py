@@ -91,20 +91,35 @@ def assign(tracks: list[Track], members: list[dict], min_count: int = 5, min_spa
     return Assignment(owner, new)
 
 
-def latest_by_member(tracks: list[Track], owner: dict[str, str]) -> dict[str, Record]:
-    out: dict[str, Record] = {}
+def record_owners(records: list[Record], tracks: list[Track], track_owner: dict[str, str],
+                  rules: list[dict] | None = None) -> dict[str, str]:
+    """Owner (member id or GUEST_ID) of every record.
+
+    Order of precedence (last wins): the record's track -> a member forced on the record itself
+    (``data["member"]``, e.g. imported from the Wyze cloud) -> user rules
+    ``{"member", "start_ts", "end_ts", "min_kg", "max_kg"}`` in the order they were added.
+    """
+    by_key: dict[str, str] = {}
     for t in tracks:
-        mid = owner.get(t.id, GUEST_ID)
         for r in t.records:
-            if mid not in out or r.ts >= out[mid].ts:
-                out[mid] = r
+            by_key[r.key] = track_owner.get(t.id, GUEST_ID)
+    out: dict[str, str] = {}
+    for r in records:
+        owner = by_key.get(r.key, GUEST_ID)
+        if r.data.get("member"):
+            owner = r.data["member"]
+        for rule in rules or []:
+            if (rule.get("start_ts", 0) <= r.ts <= rule.get("end_ts", 2**62)
+                    and rule.get("min_kg", 0) <= r.weight_kg <= rule.get("max_kg", 1e9)):
+                owner = rule["member"]
+        out[r.key] = owner
     return out
 
 
-def member_records(tracks: list[Track], owner: dict[str, str]) -> dict[str, list[Record]]:
+def group_by_owner(records: list[Record], owners: dict[str, str]) -> dict[str, list[Record]]:
     out: dict[str, list[Record]] = {}
-    for t in tracks:
-        out.setdefault(owner.get(t.id, GUEST_ID), []).extend(t.records)
+    for r in records:
+        out.setdefault(owners.get(r.key, GUEST_ID), []).append(r)
     for v in out.values():
         v.sort(key=lambda r: r.ts)
     return out

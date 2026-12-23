@@ -30,19 +30,22 @@
         "title": "Wyze 体重秤",
         "menu_options": {
           "settings": "常规设置",
-          "pick_member": "编辑成员"
+          "pick_member": "编辑成员",
+          "assign_records": "把称重记录指给成员",
+          "clear_rules": "删除手动指定"
         }
       },
       "settings": {
         "data": {
-          "poll_minutes": "最短同步间隔（分钟）",
           "tolerance_kg": "匹配范围（kg）",
           "min_count": "自动发现新成员需要的称重次数",
           "min_span_days": "……并且至少跨越（天）",
-          "language": "实体名称语言"
+          "language": "实体名称语言",
+          "sync_times": "每天同步时间"
         },
         "data_description": {
-          "tolerance_kg": "称重会归到上次体重在这个范围内、且最接近的那个人。"
+          "tolerance_kg": "称重会归到上次体重在这个范围内、且最接近的那个人。",
+          "sync_times": "本地时间，HH:MM，多个用逗号分开。没同步成功会每 15 分钟重试，最多 6 小时。"
         }
       },
       "pick_member": {
@@ -61,7 +64,23 @@
           "age": "年龄",
           "sex": "性别"
         }
+      },
+      "assign_records": {
+        "description": "两个日期之间（含当天）、并且体重在范围内的所有已存记录，都归给所选成员（或访客）。后添加的规则优先。",
+        "data": {
+          "member": "成员",
+          "start_date": "开始日期",
+          "end_date": "结束日期",
+          "min_kg": "最低体重",
+          "max_kg": "最高体重"
+        }
+      },
+      "clear_rules": {
+        "description": "删除全部 {n} 条手动指定？这些称重会回到自动归属。"
       }
+    },
+    "error": {
+      "bad_times": "请按 HH:MM 填写，多个用逗号分开。"
     }
   },
   "issues": {
@@ -117,6 +136,30 @@
     "button": {
       "sync_now": {
         "name": "立即同步"
+      }
+    }
+  },
+  "services": {
+    "import_records": {
+      "name": "导入称重记录",
+      "description": "从配置目录里的文件导入某位成员的称重记录（本集成的导出格式或 wyze-sdk 记录）。",
+      "fields": {
+        "member": {
+          "name": "成员",
+          "description": "成员名字（或 ID）"
+        },
+        "file": {
+          "name": "文件",
+          "description": "配置目录下的文件路径（.json、.jsonl 或 .csv）"
+        },
+        "unit": {
+          "name": "单位",
+          "description": "文件里的体重单位"
+        },
+        "config_entry_id": {
+          "name": "体重秤",
+          "description": "体重秤"
+        }
       }
     }
   }

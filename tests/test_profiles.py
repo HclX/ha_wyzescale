@@ -44,8 +44,9 @@ def test_assignment_new_known_ignored_and_merged():
     merged = [{"id": ids[0], "tracks": [ids[0], ids[2]]}]
     c = P.assign(tracks, merged)
     assert c.member_of_track == {ids[0]: ids[0], ids[2]: ids[0]}
-    latest = P.latest_by_member(tracks, c.member_of_track)
-    assert set(latest) == {ids[0], "guest"}
+    recs = household()
+    grouped = P.group_by_owner(recs, P.record_owners(recs, tracks, c.member_of_track))
+    assert set(grouped) == {ids[0], "guest"}
 
 
 def test_track_ids_stable_when_records_are_appended():

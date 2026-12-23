@@ -7,7 +7,7 @@ import base64
 import logging
 import time
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from bleak_retry_connector import BleakClientWithServiceCache, establish_connection
 from homeassistant.components import bluetooth
@@ -15,15 +15,17 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 
 from .client import ScaleAuthError, ScaleRecord, ScaleSession
-from .const import (CONF_DEVICE_KEY, CONF_LANGUAGE, CONF_MIN_COUNT, CONF_MIN_SPAN_DAYS, CONF_POLL_MINUTES,
-                    CONF_TOLERANCE, DEFAULT_MIN_COUNT, DEFAULT_MIN_SPAN_DAYS, DEFAULT_POLL_MINUTES,
-                    DEFAULT_TOLERANCE_KG, DOMAIN, EVENT_MEASUREMENT, GUEST_ID, ISSUE_NEW_MEMBERS, LABELS)
-from .profiles import Record, assign, build_tracks, latest_by_member, member_records
+from .const import (CONF_DEVICE_KEY, CONF_LANGUAGE, CONF_MIN_COUNT, CONF_MIN_SPAN_DAYS, CONF_SYNC_TIMES,
+                    CONF_TOLERANCE, DEFAULT_MIN_COUNT, DEFAULT_MIN_SPAN_DAYS, DEFAULT_SYNC_TIMES, DEFAULT_TOLERANCE_KG,
+                    DOMAIN, EVENT_MEASUREMENT, GUEST_ID, ISSUE_NEW_MEMBERS, LABELS, RETRY_MINUTES, RETRY_WINDOW_HOURS)
+from .util import parse_times
+from .profiles import Record, assign, build_tracks, group_by_owner, record_owners
 
 _LOGGER = logging.getLogger(__name__)
 STORE_VERSION = 1
@@ -49,7 +51,7 @@ class WyzeScaleCoordinator(DataUpdateCoordinator[dict]):
         self._lock = asyncio.Lock()
         self._last_attempt = 0.0
         o = entry.options
-        self.poll_seconds = 60 * int(o.get(CONF_POLL_MINUTES, DEFAULT_POLL_MINUTES))
+        self.sync_times = parse_times(o.get(CONF_SYNC_TIMES, DEFAULT_SYNC_TIMES))
         self.tolerance = float(o.get(CONF_TOLERANCE, DEFAULT_TOLERANCE_KG))
         self.min_count = int(o.get(CONF_MIN_COUNT, DEFAULT_MIN_COUNT))
         self.min_span_days = float(o.get(CONF_MIN_SPAN_DAYS, DEFAULT_MIN_SPAN_DAYS))
@@ -58,6 +60,7 @@ class WyzeScaleCoordinator(DataUpdateCoordinator[dict]):
         # persisted state
         self.records: dict[str, dict] = {}          # key -> measurement dict (never pruned; the scale forgets)
         self.members: list[dict] = []               # {"id","slot","tracks",name,person,height_cm,age,sex,ignored}
+        self.rules: list[dict] = []                 # user re-assignments {member,start_ts,end_ts,min_kg,max_kg}
         self.device: dict = {"battery": None, "fw": None, "last_sync": None, "last_error": None}
         # derived
         self.owner: dict[str, str] = {}
@@ -76,11 +79,13 @@ class WyzeScaleCoordinator(DataUpdateCoordinator[dict]):
                 ts, w = k.split(":")
                 self.records[k] = {"ts": int(ts), "weight_kg": int(w) / 100}
         self.members = saved.get("members", [])
+        self.rules = saved.get("rules", [])
         self.device.update(saved.get("device", {}))
         self._recompute(fire_for=set())
 
     def _save(self) -> None:
-        self._store.async_delay_save(lambda: {"records": self.records, "members": self.members, "device": self.device}, 1)
+        self._store.async_delay_save(lambda: {"records": self.records, "members": self.members, "rules": self.rules,
+                                              "device": self.device}, 1)
 
     def _recompute(self, fire_for: set[str]) -> None:
         recs = [Record(d["ts"], d["weight_kg"], d) for d in self.records.values()]
@@ -95,13 +100,14 @@ class WyzeScaleCoordinator(DataUpdateCoordinator[dict]):
             res.member_of_track[tid] = tid
             added.append(m)
         self.owner = res.member_of_track
-        self.latest = {mid: r.data for mid, r in latest_by_member(tracks, self.owner).items()}
-        per = member_records(tracks, self.owner)
+        owners = record_owners(recs, tracks, self.owner, self.rules)
+        per = group_by_owner(recs, owners)
+        dated = {mid: [r for r in v if r.ts >= 1577836800] or v for mid, v in per.items()}
+        self.latest = {mid: v[-1].data for mid, v in dated.items() if v}
         self.counts = {mid: len(v) for mid, v in per.items()}
         for key in fire_for:                          # events for brand-new weigh-ins
             d = self.records[key]
-            tid = next((t.id for t in tracks if any(r.key == key for r in t.records)), None)
-            mid = self.owner.get(tid, GUEST_ID)
+            mid = owners.get(key, GUEST_ID)
             self.hass.bus.async_fire(EVENT_MEASUREMENT, {"entry_id": self.entry.entry_id, "member": mid,
                                                          "name": self.member_label(mid), **d})
         if added:
@@ -179,6 +185,37 @@ class WyzeScaleCoordinator(DataUpdateCoordinator[dict]):
             m["ignored"] = True
             self._recompute(fire_for=set())
 
+    @callback
+    def add_rule(self, member: str, start_ts: int, end_ts: int, min_kg: float, max_kg: float) -> int:
+        """Re-assign stored weigh-ins in a time / weight window to a member (or guest). Returns how many match."""
+        rule = {"member": member, "start_ts": int(start_ts), "end_ts": int(end_ts),
+                "min_kg": float(min_kg), "max_kg": float(max_kg)}
+        self.rules.append(rule)
+        self._recompute(fire_for=set())
+        return sum(1 for d in self.records.values() if rule["start_ts"] <= d["ts"] <= rule["end_ts"]
+                   and rule["min_kg"] <= d["weight_kg"] <= rule["max_kg"])
+
+    @callback
+    def clear_rules(self) -> None:
+        self.rules = []
+        self._recompute(fire_for=set())
+
+    @callback
+    def import_records(self, member: str, rows: list[dict]) -> int:
+        """Add weigh-ins from another source (e.g. the Wyze cloud), owned by `member`. Returns how many were new."""
+        added = 0
+        for row in rows:
+            ts, w = int(row["ts"]), float(row["weight_kg"])
+            key = f"{ts}:{round(w * 100)}"
+            if key in self.records:
+                continue
+            self.records[key] = {"ts": ts, "weight_kg": w, "body_fat_pct": row.get("body_fat_pct"),
+                                 "muscle_kg": row.get("muscle_kg"), "bone": row.get("bone"),
+                                 "source": row.get("source", "import"), "member": member}
+            added += 1
+        self._recompute(fire_for=set())
+        return added
+
     def _update_issue(self) -> None:
         issue_id = f"{ISSUE_NEW_MEMBERS}_{self.entry.entry_id}"
         unnamed = self.unnamed_members()
@@ -226,17 +263,44 @@ class WyzeScaleCoordinator(DataUpdateCoordinator[dict]):
             async_import_statistics(self.hass, StatisticMetaData(**meta), stats)
 
     # ---------------------------------------------------------------- BLE sync
+    # ---------------------------------------------------------------- schedule
+    def last_due(self, now: datetime | None = None) -> datetime:
+        """Most recent scheduled sync time (local) at or before now."""
+        now = dt_util.as_local(now or dt_util.now())
+        cands = []
+        for days in (0, 1):
+            day = (now - timedelta(days=days)).date()
+            for h, m in self.sync_times:
+                t = dt_util.as_local(datetime(day.year, day.month, day.day, h, m, tzinfo=now.tzinfo))
+                if t <= now:
+                    cands.append(t)
+        return max(cands)
+
+    def sync_pending(self) -> bool:
+        due = self.last_due()
+        if dt_util.now() - due > timedelta(hours=RETRY_WINDOW_HOURS):
+            return False                              # give up until the next scheduled time
+        last = dt_util.parse_datetime(self.device["last_sync"]) if self.device.get("last_sync") else None
+        return last is None or last < due
+
+    @callback
+    def async_start_schedule(self) -> Callable[[], None]:
+        return async_track_time_interval(self.hass, self._async_tick, timedelta(minutes=1))
+
+    @callback
+    def _async_tick(self, _now=None) -> None:
+        if self.sync_pending() and time.monotonic() - self._last_attempt >= RETRY_MINUTES * 60 and not self._lock.locked():
+            self.entry.async_create_background_task(self.hass, self.async_sync(), f"{DOMAIN} scheduled sync")
+
     @callback
     def async_advertisement(self, service_info, change) -> None:
-        if time.monotonic() - self._last_attempt >= self.poll_seconds and not self._lock.locked():
-            self.entry.async_create_background_task(self.hass, self.async_sync(), f"{DOMAIN} sync")
+        """A missed scheduled sync is retried as soon as the scale is heard (still at most every RETRY_MINUTES)."""
+        self._async_tick()
 
     async def async_sync(self, *, force: bool = False) -> None:
         if self._lock.locked():
             return
         async with self._lock:
-            if not force and time.monotonic() - self._last_attempt < self.poll_seconds:
-                return
             self._last_attempt = time.monotonic()
             device = bluetooth.async_ble_device_from_address(self.hass, self.address, connectable=True)
             if device is None:

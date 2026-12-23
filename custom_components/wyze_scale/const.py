@@ -14,8 +14,12 @@ CONF_TOLERANCE = "tolerance_kg"
 CONF_MIN_COUNT = "min_count"
 CONF_MIN_SPAN_DAYS = "min_span_days"
 CONF_LANGUAGE = "language"
+CONF_SYNC_TIMES = "sync_times"          # comma separated HH:MM, local time
 
-DEFAULT_POLL_MINUTES = 60               # one short read-only connection per hour while the scale is in range
+DEFAULT_POLL_MINUTES = 60               # (v0.1/v0.2 option, no longer used)
+DEFAULT_SYNC_TIMES = "03:00"            # one read-only sync per day keeps the scale battery happy
+RETRY_MINUTES = 15                      # a missed scheduled sync is retried this often ...
+RETRY_WINDOW_HOURS = 6                  # ... for this long (also on any advertisement in that window)
 DEFAULT_TOLERANCE_KG = 3.0
 DEFAULT_MIN_COUNT = 5                   # weigh-ins needed before a track becomes a member
 DEFAULT_MIN_SPAN_DAYS = 3               # ... spread over at least this many days
@@ -23,6 +27,7 @@ DEFAULT_MIN_SPAN_DAYS = 3               # ... spread over at least this many day
 GUEST_ID = "guest"
 EVENT_MEASUREMENT = f"{DOMAIN}_measurement"
 ISSUE_NEW_MEMBERS = "new_members"
+SERVICE_IMPORT = "import_records"
 
 # Entity name labels (names are built here so members' names can change without a reload)
 LABELS = {

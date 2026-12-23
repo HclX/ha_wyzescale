@@ -1,0 +1,21 @@
+import_records:
+  fields:
+    member:
+      required: true
+      example: "Xuan"
+      selector:
+        text:
+    file:
+      required: true
+      example: "wyze_scale_import.json"
+      selector:
+        text:
+    unit:
+      default: auto
+      selector:
+        select:
+          options: ["auto", "kg", "lb"]
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: wyze_scale

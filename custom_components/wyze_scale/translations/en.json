@@ -30,19 +30,22 @@
         "title": "Wyze Scale",
         "menu_options": {
           "settings": "General settings",
-          "pick_member": "Edit a member"
+          "pick_member": "Edit a member",
+          "assign_records": "Assign weigh-ins to a member",
+          "clear_rules": "Remove manual assignments"
         }
       },
       "settings": {
         "data": {
-          "poll_minutes": "Sync at most every (minutes)",
           "tolerance_kg": "Matching tolerance (kg)",
           "min_count": "Weigh-ins before a new member is proposed",
           "min_span_days": "...spread over at least (days)",
-          "language": "Entity name language"
+          "language": "Entity name language",
+          "sync_times": "Daily sync time(s)"
         },
         "data_description": {
-          "tolerance_kg": "A weigh-in joins the person whose last weight is within this distance."
+          "tolerance_kg": "A weigh-in joins the person whose last weight is within this distance.",
+          "sync_times": "Local time, HH:MM; several separated by commas. A missed sync is retried every 15 minutes for 6 hours."
         }
       },
       "pick_member": {
@@ -61,7 +64,23 @@
           "age": "Age",
           "sex": "Sex"
         }
+      },
+      "assign_records": {
+        "description": "All stored weigh-ins between the two dates (inclusive) and within the weight range are given to the chosen member (or Guest). Later assignments win.",
+        "data": {
+          "member": "Member",
+          "start_date": "From",
+          "end_date": "To",
+          "min_kg": "Min weight",
+          "max_kg": "Max weight"
+        }
+      },
+      "clear_rules": {
+        "description": "Remove all {n} manual assignments? Weigh-ins go back to automatic matching."
       }
+    },
+    "error": {
+      "bad_times": "Use HH:MM, separated by commas."
     }
   },
   "issues": {
@@ -117,6 +136,30 @@
     "button": {
       "sync_now": {
         "name": "Sync now"
+      }
+    }
+  },
+  "services": {
+    "import_records": {
+      "name": "Import weigh-ins",
+      "description": "Import weigh-ins from a file in the config folder (our export or wyze-sdk records) for one member.",
+      "fields": {
+        "member": {
+          "name": "Member",
+          "description": "Member name (or id)"
+        },
+        "file": {
+          "name": "File",
+          "description": "File path inside the config directory (.json, .jsonl or .csv)"
+        },
+        "unit": {
+          "name": "Unit",
+          "description": "Weight unit of the file"
+        },
+        "config_entry_id": {
+          "name": "Scale",
+          "description": "Scale"
+        }
       }
     }
   }
