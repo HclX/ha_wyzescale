@@ -83,9 +83,15 @@ class WyzeScaleCoordinator(DataUpdateCoordinator[dict]):
         self.device.update(saved.get("device", {}))
         self._recompute(fire_for=set())
 
+    def _data(self) -> dict:
+        return {"records": self.records, "members": self.members, "rules": self.rules, "device": self.device}
+
+    async def async_save_now(self) -> None:
+        """Write pending changes immediately (called on unload: an options change reloads the entry at once)."""
+        await self._store.async_save(self._data())
+
     def _save(self) -> None:
-        self._store.async_delay_save(lambda: {"records": self.records, "members": self.members, "rules": self.rules,
-                                              "device": self.device}, 1)
+        self._store.async_delay_save(self._data, 1)
 
     def _recompute(self, fire_for: set[str]) -> None:
         recs = [Record(d["ts"], d["weight_kg"], d) for d in self.records.values()]

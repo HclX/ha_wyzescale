@@ -76,4 +76,5 @@ async def _reload(hass: HomeAssistant, entry: WyzeScaleConfigEntry) -> None:
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: WyzeScaleConfigEntry) -> bool:
+    await entry.runtime_data.async_save_now()
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
