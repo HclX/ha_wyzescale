@@ -122,7 +122,13 @@ class WyzeScaleCoordinator(DataUpdateCoordinator[dict]):
         owners = record_owners(recs, tracks, self.owner, self.rules)
         per = group_by_owner(recs, owners)
         self.suspect = outlier_keys(per, self.max_swing)       # isolated there-and-back spikes
+        # non-destructive: a glitch is kept in the store under its true owner, but in the DERIVED data it is
+        # moved to guest so a person's chart/current value stays clean while the reading is still reviewable
+        # (and recoverable: set max_swing_kg to 0 and it returns to its real owner).
         clean = {mid: [r for r in v if r.key not in self.suspect] for mid, v in per.items()}
+        moved = [r for v in per.values() for r in v if r.key in self.suspect]
+        if moved:
+            clean[GUEST_ID] = sorted(clean.get(GUEST_ID, []) + moved, key=lambda r: r.ts)
         dated = {mid: [r for r in v if r.ts >= 1577836800] or v for mid, v in clean.items()}
         self.latest = {mid: v[-1].data for mid, v in dated.items() if v}
         self.counts = {mid: len(v) for mid, v in clean.items()}
