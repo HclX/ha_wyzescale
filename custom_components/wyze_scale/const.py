@@ -15,6 +15,7 @@ CONF_MIN_COUNT = "min_count"
 CONF_MIN_SPAN_DAYS = "min_span_days"
 CONF_LANGUAGE = "language"
 CONF_SYNC_TIMES = "sync_times"          # comma separated HH:MM, local time
+CONF_MAX_SWING = "max_swing_kg"          # drop single-point spikes larger than this from derived data (0 = off)
 
 DEFAULT_POLL_MINUTES = 60               # (v0.1/v0.2 option, no longer used)
 DEFAULT_SYNC_TIMES = "03:00"            # one read-only sync per day keeps the scale battery happy
@@ -23,6 +24,7 @@ RETRY_WINDOW_HOURS = 6                  # ... for this long (also on any adverti
 DEFAULT_TOLERANCE_KG = 3.0
 DEFAULT_MIN_COUNT = 5                   # weigh-ins needed before a track becomes a member
 DEFAULT_MIN_SPAN_DAYS = 3               # ... spread over at least this many days
+DEFAULT_MAX_SWING_KG = 3.0              # a weigh-in >this kg from BOTH time-neighbours (same direction) is a glitch
 
 GUEST_ID = "guest"
 EVENT_MEASUREMENT = f"{DOMAIN}_measurement"

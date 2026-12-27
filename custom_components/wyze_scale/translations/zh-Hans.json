@@ -41,11 +41,13 @@
           "min_count": "自动发现新成员需要的称重次数",
           "min_span_days": "……并且至少跨越（天）",
           "language": "实体名称语言",
-          "sync_times": "每天同步时间"
+          "sync_times": "每天同步时间",
+          "max_swing_kg": "剔除异常跳变阈值（kg，0=关闭）"
         },
         "data_description": {
           "tolerance_kg": "称重会归到上次体重在这个范围内、且最接近的那个人。",
-          "sync_times": "本地时间，HH:MM，多个用逗号分开。没同步成功会每 15 分钟重试，最多 6 小时。"
+          "sync_times": "本地时间，HH:MM，多个用逗号分开。没同步成功会每 15 分钟重试，最多 6 小时。",
+          "max_swing_kg": "某次称重若与它前后两次（同一人）都相差超过这个值，视为异常并隐藏。填 0 关闭。"
         }
       },
       "pick_member": {

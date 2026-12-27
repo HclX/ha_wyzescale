@@ -24,9 +24,9 @@ from homeassistant.util import dt as dt_util
 from .client import ScaleAuthError, ScaleRecord, ScaleSession
 from .const import (CONF_DEVICE_KEY, CONF_LANGUAGE, CONF_MIN_COUNT, CONF_MIN_SPAN_DAYS, CONF_SYNC_TIMES,
                     CONF_TOLERANCE, DEFAULT_MIN_COUNT, DEFAULT_MIN_SPAN_DAYS, DEFAULT_SYNC_TIMES, DEFAULT_TOLERANCE_KG,
-                    DOMAIN, EVENT_MEASUREMENT, GUEST_ID, ISSUE_NEW_MEMBERS, LABELS, RETRY_MINUTES, RETRY_WINDOW_HOURS)
+                    DOMAIN, EVENT_MEASUREMENT, GUEST_ID, ISSUE_NEW_MEMBERS, LABELS, RETRY_MINUTES, RETRY_WINDOW_HOURS, CONF_MAX_SWING, DEFAULT_MAX_SWING_KG)
 from .util import parse_times
-from .profiles import Record, assign, build_tracks, group_by_owner, record_owners
+from .profiles import Record, assign, build_tracks, group_by_owner, outlier_keys, record_owners
 
 _LOGGER = logging.getLogger(__name__)
 STORE_VERSION = 1
@@ -56,6 +56,7 @@ class WyzeScaleCoordinator(DataUpdateCoordinator[dict]):
         self.tolerance = float(o.get(CONF_TOLERANCE, DEFAULT_TOLERANCE_KG))
         self.min_count = int(o.get(CONF_MIN_COUNT, DEFAULT_MIN_COUNT))
         self.min_span_days = float(o.get(CONF_MIN_SPAN_DAYS, DEFAULT_MIN_SPAN_DAYS))
+        self.max_swing = float(o.get(CONF_MAX_SWING, DEFAULT_MAX_SWING_KG))
         lang = o.get(CONF_LANGUAGE) or ("zh" if hass.config.language.startswith("zh") else "en")
         self.labels = LABELS.get(lang, LABELS["en"])
         # persisted state
@@ -69,6 +70,7 @@ class WyzeScaleCoordinator(DataUpdateCoordinator[dict]):
         self.counts: dict[str, int] = {}
         self.track_summary: dict[str, dict] = {}
         self.recent: dict[str, list] = {}
+        self.suspect: set[str] = set()      # record keys dropped from derived data as glitches
         self._member_listeners: list[Callable[[list[dict]], None]] = []
 
     # ---------------------------------------------------------------- persistence / derived state
@@ -119,12 +121,14 @@ class WyzeScaleCoordinator(DataUpdateCoordinator[dict]):
         self.owner.update(track_forced)      # force-owned tracks -> their member (covers non-forced records too)
         owners = record_owners(recs, tracks, self.owner, self.rules)
         per = group_by_owner(recs, owners)
-        dated = {mid: [r for r in v if r.ts >= 1577836800] or v for mid, v in per.items()}
+        self.suspect = outlier_keys(per, self.max_swing)       # isolated there-and-back spikes
+        clean = {mid: [r for r in v if r.key not in self.suspect] for mid, v in per.items()}
+        dated = {mid: [r for r in v if r.ts >= 1577836800] or v for mid, v in clean.items()}
         self.latest = {mid: v[-1].data for mid, v in dated.items() if v}
-        self.counts = {mid: len(v) for mid, v in per.items()}
+        self.counts = {mid: len(v) for mid, v in clean.items()}
         from datetime import datetime as _dt, timezone as _tz  # noqa: PLC0415
         self.recent = {}
-        for mid, v in per.items():
+        for mid, v in clean.items():
             rows = []
             for r in sorted(v, key=lambda r: r.ts)[-30:]:
                 d = r.data
@@ -133,6 +137,8 @@ class WyzeScaleCoordinator(DataUpdateCoordinator[dict]):
             self.recent[mid] = list(reversed(rows))
 
         for key in fire_for:                          # events for brand-new weigh-ins
+            if key in self.suspect:                   # don't fire automations on a glitch reading
+                continue
             d = self.records[key]
             mid = owners.get(key, GUEST_ID)
             self.hass.bus.async_fire(EVENT_MEASUREMENT, {"entry_id": self.entry.entry_id, "member": mid,
@@ -141,10 +147,10 @@ class WyzeScaleCoordinator(DataUpdateCoordinator[dict]):
             for cb in self._member_listeners:
                 cb(added)
         self._update_issue()
-        self._import_statistics(per)
+        self._import_statistics(clean)
         self._save()
         try:
-            self._export_webdata(per)
+            self._export_webdata(clean)
         except Exception as err:  # noqa: BLE001 - export must never break setup/sync
             _LOGGER.debug('web export skipped: %s', err)
         self.async_set_updated_data({"latest": self.latest})

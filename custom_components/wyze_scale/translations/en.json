@@ -41,11 +41,13 @@
           "min_count": "Weigh-ins before a new member is proposed",
           "min_span_days": "...spread over at least (days)",
           "language": "Entity name language",
-          "sync_times": "Daily sync time(s)"
+          "sync_times": "Daily sync time(s)",
+          "max_swing_kg": "Drop glitch spikes larger than (kg, 0 = off)"
         },
         "data_description": {
           "tolerance_kg": "A weigh-in joins the person whose last weight is within this distance.",
-          "sync_times": "Local time, HH:MM; several separated by commas. A missed sync is retried every 15 minutes for 6 hours."
+          "sync_times": "Local time, HH:MM; several separated by commas. A missed sync is retried every 15 minutes for 6 hours.",
+          "max_swing_kg": "A weigh-in this far from the readings just before and after it (same person) is treated as a glitch and hidden. 0 turns it off."
         }
       },
       "pick_member": {

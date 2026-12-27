@@ -13,8 +13,9 @@ from homeassistant.helpers import selector
 
 from homeassistant.util import dt as dt_util
 
-from .const import (ADV_SERVICE_UUID, CONF_DEVICE_KEY, CONF_LANGUAGE, CONF_MIN_COUNT, CONF_MIN_SPAN_DAYS,
-                    CONF_SYNC_TIMES, CONF_TOLERANCE, DEFAULT_MIN_COUNT, DEFAULT_MIN_SPAN_DAYS, DEFAULT_SYNC_TIMES,
+from .const import (ADV_SERVICE_UUID, CONF_DEVICE_KEY, CONF_LANGUAGE, CONF_MAX_SWING, CONF_MIN_COUNT, CONF_MIN_SPAN_DAYS,
+                    CONF_SYNC_TIMES, CONF_TOLERANCE, DEFAULT_MAX_SWING_KG, DEFAULT_MIN_COUNT, DEFAULT_MIN_SPAN_DAYS,
+                    DEFAULT_SYNC_TIMES,
                     DEFAULT_TOLERANCE_KG, DOMAIN, GUEST_ID)
 from .util import parse_times
 from .repairs import apply_member_input, member_schema
@@ -80,7 +81,8 @@ class WyzeScaleOptionsFlow(OptionsFlow):
 
     def _opts(self) -> dict:
         return {CONF_SYNC_TIMES: DEFAULT_SYNC_TIMES, CONF_TOLERANCE: DEFAULT_TOLERANCE_KG,
-                CONF_MIN_COUNT: DEFAULT_MIN_COUNT, CONF_MIN_SPAN_DAYS: DEFAULT_MIN_SPAN_DAYS, **self.config_entry.options}
+                CONF_MIN_COUNT: DEFAULT_MIN_COUNT, CONF_MIN_SPAN_DAYS: DEFAULT_MIN_SPAN_DAYS,
+                CONF_MAX_SWING: DEFAULT_MAX_SWING_KG, **self.config_entry.options}
 
     def _coord(self):
         return getattr(self.config_entry, "runtime_data", None)
@@ -110,6 +112,7 @@ class WyzeScaleOptionsFlow(OptionsFlow):
             vol.Required(CONF_TOLERANCE, default=o[CONF_TOLERANCE]): vol.All(vol.Coerce(float), vol.Range(min=0.5, max=20)),
             vol.Required(CONF_MIN_COUNT, default=o[CONF_MIN_COUNT]): vol.All(int, vol.Range(min=2, max=100)),
             vol.Required(CONF_MIN_SPAN_DAYS, default=o[CONF_MIN_SPAN_DAYS]): vol.All(vol.Coerce(float), vol.Range(min=0, max=60)),
+            vol.Required(CONF_MAX_SWING, default=o[CONF_MAX_SWING]): vol.All(vol.Coerce(float), vol.Range(min=0, max=20)),
             vol.Required(CONF_LANGUAGE, default=lang): vol.In({"zh": "中文", "en": "English"}),
         }))
 

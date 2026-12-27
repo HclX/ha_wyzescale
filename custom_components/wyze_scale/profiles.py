@@ -119,6 +119,29 @@ def record_owners(records: list[Record], tracks: list[Track], track_owner: dict[
     return out
 
 
+def outlier_keys(per: dict[str, list[Record]], max_swing_kg: float) -> set[str]:
+    """Record keys of isolated single-point spikes, per owner.
+
+    A weigh-in that differs from BOTH the previous and the next (same owner, ordered by time) by more than
+    ``max_swing_kg`` in the same direction is a physically impossible there-and-back jump (stepping off the
+    scale early, a double-step, a bag on the scale). Returned so the coordinator can drop them from derived
+    data (current value / recent list / chart / statistics) without ever deleting the stored record.
+    Note: this runs after ownership is resolved, so a glitch that a weight rule has routed into another
+    person's normal range looks in-range there and is not flagged.
+    """
+    bad: set[str] = set()
+    if max_swing_kg <= 0:
+        return bad
+    for recs in per.values():
+        v = sorted((r for r in recs if r.ts >= MIN_VALID_TS), key=lambda r: r.ts)
+        for i in range(1, len(v) - 1):
+            dp = v[i].weight_kg - v[i - 1].weight_kg
+            dn = v[i].weight_kg - v[i + 1].weight_kg
+            if abs(dp) > max_swing_kg and abs(dn) > max_swing_kg and (dp > 0) == (dn > 0):
+                bad.add(v[i].key)
+    return bad
+
+
 def group_by_owner(records: list[Record], owners: dict[str, str]) -> dict[str, list[Record]]:
     out: dict[str, list[Record]] = {}
     for r in records:

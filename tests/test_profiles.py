@@ -60,3 +60,22 @@ def test_records_with_unset_clock_are_ignored():
     recs = household() + [P.Record(1546339265 + i * 3600, 55.2) for i in range(9)]   # 2019-01-01: clock lost
     stable = [t for t in P.build_tracks(recs, 3.0) if P.is_stable(t)]
     assert len(stable) == 3 and all(t.first_ts > P.MIN_VALID_TS for t in stable)
+
+
+def test_outlier_keys_flags_isolated_spikes_only():
+    base = 1_700_000_000
+    # one owner "a": steady ~78 with a single step-off-early dip to 73 in the middle
+    a = [P.Record(base + i * DAY, w) for i, w in enumerate([78.1, 77.6, 73.0, 77.9, 78.2])]
+    # owner "b": steady, normal daily noise -> nothing flagged
+    b = [P.Record(base + i * DAY, w) for i, w in enumerate([55.0, 55.6, 54.8, 55.3, 55.1])]
+    per = {"a": a, "b": b}
+    bad = P.outlier_keys(per, 3.0)
+    assert bad == {P.Record(base + 2 * DAY, 73.0).key}        # only the dip
+    # a sustained step (not there-and-back) is NOT a spike
+    step = {"c": [P.Record(base + i * DAY, w) for i, w in enumerate([78.0, 78.1, 72.0, 72.1, 72.2])]}
+    assert P.outlier_keys(step, 3.0) == set()
+    # disabled
+    assert P.outlier_keys(per, 0) == set()
+    # endpoints are never judged (need both neighbours)
+    edge = {"d": [P.Record(base, 70.0), P.Record(base + DAY, 78.0), P.Record(base + 2 * DAY, 78.1)]}
+    assert P.outlier_keys(edge, 3.0) == set()
