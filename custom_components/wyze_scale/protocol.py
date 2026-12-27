@@ -63,8 +63,8 @@ class Measurement:
             right_time=parts[11],
             body_building=parts[12],
             data_shape=parts[13],
-            body_fit_percentage=opt_parts[0] / 100.0 if opt_parts[0] != 0xFFFF else 0,
-            muscle_mas=opt_parts[1] / 100.0 if opt_parts[1] != 0xFFFF else 0,
+            body_fit_percentage=opt_parts[0] / 10.0 if opt_parts[0] not in (0, 0xFFFF) else 0,  # percent (cloud-calibrated 2026-12-25)
+            muscle_mas=round(opt_parts[1] / 10.0 * 0.45359237, 2) if opt_parts[1] not in (0, 0xFFFF) else 0,  # scale reports 0.1 lb units -> kg
             bone_salt_content=opt_parts[2] if opt_parts[2] != 0xFFFF else 0,
             protein_rate=opt_parts[3] / 100.0 if opt_parts[3] != 0xFFFF else 0,
             bipedal_encryption_impedance=opt_parts[4],

@@ -78,15 +78,18 @@ class Assignment:
     new_member_tracks: list[str]             # stable tracks not yet known as a member
 
 
-def assign(tracks: list[Track], members: list[dict], min_count: int = 5, min_span_days: float = 3) -> Assignment:
-    """members: [{"id", "tracks": [...], "ignored": bool}] - the persisted member table."""
+def assign(tracks: list[Track], members: list[dict], min_count: int = 5, min_span_days: float = 3,
+           extra_known: set[str] | None = None) -> Assignment:
+    """members: [{"id", "tracks": [...], "ignored": bool}] - the persisted member table.
+    extra_known: track ids that already belong somewhere (e.g. force-owned by an import) and must not be
+    proposed as new members."""
     owner: dict[str, str] = {}
     for m in members:
         if m.get("ignored"):
             continue
         for tid in m.get("tracks", [m["id"]]):
             owner[tid] = m["id"]
-    known = {tid for m in members for tid in m.get("tracks", [m["id"]])}
+    known = {tid for m in members for tid in m.get("tracks", [m["id"]])} | (extra_known or set())
     new = [t.id for t in tracks if t.id not in known and is_stable(t, min_count, min_span_days)]
     return Assignment(owner, new)
 

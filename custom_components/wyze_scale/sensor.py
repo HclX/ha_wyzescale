@@ -96,7 +96,8 @@ class MemberSensor(ScaleEntity, SensorEntity):
     def extra_state_attributes(self):
         if self.entity_description.key != "weight":
             return None
-        attrs = {"weigh_ins": self.coordinator.counts.get(self._mid, 0)}
+        attrs = {"weigh_ins": self.coordinator.counts.get(self._mid, 0),
+                 "recent": self.coordinator.recent.get(self._mid, [])}
         m = self.coordinator.member(self._mid)
         if m:
             attrs.update({k: m.get(k) for k in ("person", "height_cm", "age", "sex") if m.get(k)})

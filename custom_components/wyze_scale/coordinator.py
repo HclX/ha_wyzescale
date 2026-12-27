@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import logging
 import time
 from collections.abc import Callable
@@ -67,6 +68,7 @@ class WyzeScaleCoordinator(DataUpdateCoordinator[dict]):
         self.latest: dict[str, dict] = {}
         self.counts: dict[str, int] = {}
         self.track_summary: dict[str, dict] = {}
+        self.recent: dict[str, list] = {}
         self._member_listeners: list[Callable[[list[dict]], None]] = []
 
     # ---------------------------------------------------------------- persistence / derived state
@@ -97,7 +99,15 @@ class WyzeScaleCoordinator(DataUpdateCoordinator[dict]):
         recs = [Record(d["ts"], d["weight_kg"], d) for d in self.records.values()]
         tracks = build_tracks(recs, self.tolerance)
         self.track_summary = {t.id: t.summary() for t in tracks}
-        res = assign(tracks, self.members, self.min_count, self.min_span_days)
+        # a track that contains any force-owned record (e.g. imported cloud history tagged data["member"])
+        # belongs to that member as a whole, and must not be re-proposed as a new member.
+        from collections import Counter  # noqa: PLC0415
+        track_forced: dict[str, str] = {}
+        for t in tracks:
+            ms = [r.data["member"] for r in t.records if r.data.get("member")]
+            if ms:
+                track_forced[t.id] = Counter(ms).most_common(1)[0][0]
+        res = assign(tracks, self.members, self.min_count, self.min_span_days, extra_known=set(track_forced))
         added = []
         for tid in res.new_member_tracks:            # automatic discovery: new unnamed members
             n = 1 + max((int(m["slot"][6:]) for m in self.members if m.get("slot", "").startswith("member")), default=0)
@@ -106,11 +116,22 @@ class WyzeScaleCoordinator(DataUpdateCoordinator[dict]):
             res.member_of_track[tid] = tid
             added.append(m)
         self.owner = res.member_of_track
+        self.owner.update(track_forced)      # force-owned tracks -> their member (covers non-forced records too)
         owners = record_owners(recs, tracks, self.owner, self.rules)
         per = group_by_owner(recs, owners)
         dated = {mid: [r for r in v if r.ts >= 1577836800] or v for mid, v in per.items()}
         self.latest = {mid: v[-1].data for mid, v in dated.items() if v}
         self.counts = {mid: len(v) for mid, v in per.items()}
+        from datetime import datetime as _dt, timezone as _tz  # noqa: PLC0415
+        self.recent = {}
+        for mid, v in per.items():
+            rows = []
+            for r in sorted(v, key=lambda r: r.ts)[-30:]:
+                d = r.data
+                rows.append({"t": _dt.fromtimestamp(r.ts, _tz.utc).isoformat(), "kg": round(r.weight_kg, 1),
+                             "fat": d.get("body_fat_pct"), "muscle": d.get("muscle_kg")})
+            self.recent[mid] = list(reversed(rows))
+
         for key in fire_for:                          # events for brand-new weigh-ins
             d = self.records[key]
             mid = owners.get(key, GUEST_ID)
@@ -122,7 +143,41 @@ class WyzeScaleCoordinator(DataUpdateCoordinator[dict]):
         self._update_issue()
         self._import_statistics(per)
         self._save()
+        try:
+            self._export_webdata(per)
+        except Exception as err:  # noqa: BLE001 - export must never break setup/sync
+            _LOGGER.debug('web export skipped: %s', err)
         self.async_set_updated_data({"latest": self.latest})
+
+    def _export_webdata(self, per) -> None:
+        """Write a compact JSON for the custom web chart (/config/www/scale_weight.json).
+
+        The JSON is built in the event loop (fast) and written on the executor (file IO must not block the loop).
+        """
+        colors = ["#1e88e5", "#fb8c00", "#e53935", "#43a047", "#8e24aa", "#00897b"]
+        order = [m for m in self.active_members() if m.get("name")]
+        data = {"generated": dt_util.utcnow().isoformat(), "members": []}
+        for i, m in enumerate(order):
+            recs = sorted(per.get(m["id"], []), key=lambda r: r.ts)
+            pts = [[int(r.ts) * 1000, round(r.weight_kg, 2),
+                    (round(r.data["body_fat_pct"], 1) if r.data.get("body_fat_pct") else None)]
+                   for r in recs if r.ts >= 1577836800]
+            data["members"].append({"slot": m.get("slot"), "name": m.get("name"),
+                                    "color": colors[i % len(colors)], "points": pts})
+        payload = json.dumps(data, separators=(",", ":"))
+        self.hass.async_add_executor_job(self._write_webdata, payload)
+
+    def _write_webdata(self, payload: str) -> None:
+        import os  # noqa: PLC0415
+        try:
+            path = self.hass.config.path("www")
+            os.makedirs(path, exist_ok=True)
+            tmp = os.path.join(path, "scale_weight.json.tmp")
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write(payload)
+            os.replace(tmp, os.path.join(path, "scale_weight.json"))
+        except Exception as err:  # noqa: BLE001 - never let export break a sync
+            _LOGGER.debug("web export failed: %s", err)
 
     @callback
     def async_refresh_derived(self) -> None:
